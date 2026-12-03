@@ -45,15 +45,22 @@ else
   PACKAGE_DIR="$TMP_DIR"
 fi
 
-install -d /opt/hggo-web
-install -m 0755 "$PACKAGE_DIR/hggo-web" /opt/hggo-web/hggo-web
+# OpenWrt/iStoreOS BusyBox builds may not include the optional `install`
+# applet. Use the basic mkdir/cp/chmod tools that are present on minimal images.
+mkdir -p /opt/hggo-web
+cp "$PACKAGE_DIR/hggo-web" /opt/hggo-web/hggo-web
+chmod 0755 /opt/hggo-web/hggo-web
 
 if [ -e /etc/rc.common ]; then
-  install -m 0755 "$PACKAGE_DIR/hggo-web.init" /etc/init.d/hggo-web
+  mkdir -p /etc/init.d
+  cp "$PACKAGE_DIR/hggo-web.init" /etc/init.d/hggo-web
+  chmod 0755 /etc/init.d/hggo-web
   /etc/init.d/hggo-web enable
   /etc/init.d/hggo-web restart 2>/dev/null || /etc/init.d/hggo-web start
 elif command -v systemctl >/dev/null 2>&1; then
-  install -m 0644 "$PACKAGE_DIR/hggo-web.service" /etc/systemd/system/hggo-web.service
+  mkdir -p /etc/systemd/system
+  cp "$PACKAGE_DIR/hggo-web.service" /etc/systemd/system/hggo-web.service
+  chmod 0644 /etc/systemd/system/hggo-web.service
   systemctl daemon-reload
   systemctl enable --now hggo-web.service
 else
