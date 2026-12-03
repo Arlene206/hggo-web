@@ -9,7 +9,7 @@ PROG=/opt/hggo-web/hggo-web
 start_service() {
     procd_open_instance
     procd_set_param command "$PROG" --listen "${HGGO_LISTEN:-0.0.0.0:8080}"
-    procd_set_param env HG_PROXY_ALLOWED_DOMAINS="${HG_PROXY_ALLOWED_DOMAINS:-}"
+    procd_set_param env HG_PROXY_ALLOWED_DOMAINS="${HG_PROXY_ALLOWED_DOMAINS:-}" HGGO_DEBUG="${HGGO_DEBUG:-0}"
     procd_set_param respawn 3600 5 5
     procd_set_param stdout 1
     procd_set_param stderr 1
