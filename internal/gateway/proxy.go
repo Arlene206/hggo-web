@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -37,6 +38,7 @@ var defaultAllowedDomains = []string{
 	"uvtpxsjs.cc",
 	"srbvjljyd.cc",
 	"cloudfront.net",
+	"tjyyjk.cn",
 	"qnlycc.cn",
 	"api.github.com",
 	"cdn.jsdelivr.net",
@@ -152,6 +154,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if r.Method == http.MethodHead || response.StatusCode == http.StatusNoContent || response.StatusCode == http.StatusNotModified {
 		copyResponseHeaders(w.Header(), response.Header)
+		normalizeImageResponseHeaders(w.Header(), effectiveResponseURL(response, target))
 		w.WriteHeader(response.StatusCode)
 		return
 	}
@@ -190,8 +193,65 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	copyResponseHeaders(w.Header(), response.Header)
+	normalizeImageResponseHeaders(w.Header(), effectiveResponseURL(response, target))
 	w.WriteHeader(response.StatusCode)
 	_, _ = io.Copy(w, response.Body)
+}
+
+// effectiveResponseURL returns the final URL after any allowed redirects.
+func effectiveResponseURL(response *http.Response, fallback *url.URL) *url.URL {
+	if response != nil && response.Request != nil && response.Request.URL != nil {
+		return response.Request.URL
+	}
+	return fallback
+}
+
+// normalizeImageResponseHeaders compensates for CDNs that label image files as
+// generic binary downloads. Browsers may refuse these in <img>, especially
+// when Content-Disposition is also set to attachment.
+func normalizeImageResponseHeaders(headers http.Header, target *url.URL) {
+	if target == nil {
+		return
+	}
+	extension := strings.ToLower(path.Ext(target.Path))
+	if !isImageExtension(extension) {
+		return
+	}
+
+	contentType := strings.ToLower(strings.TrimSpace(strings.Split(headers.Get("Content-Type"), ";")[0]))
+	if contentType == "" || contentType == "application/octet-stream" ||
+		contentType == "binary/octet-stream" || contentType == "application/download" {
+		detected := mime.TypeByExtension(extension)
+		if detected == "" {
+			switch extension {
+			case ".jpg", ".jpeg":
+				detected = "image/jpeg"
+			case ".png":
+				detected = "image/png"
+			case ".webp":
+				detected = "image/webp"
+			case ".gif":
+				detected = "image/gif"
+			case ".avif":
+				detected = "image/avif"
+			case ".svg":
+				detected = "image/svg+xml"
+			}
+		}
+		if detected != "" {
+			headers.Set("Content-Type", detected)
+		}
+	}
+	headers.Del("Content-Disposition")
+}
+
+func isImageExtension(extension string) bool {
+	switch extension {
+	case ".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".svg", ".bmp", ".ico":
+		return true
+	default:
+		return false
+	}
 }
 
 func (p *Proxy) debugf(format string, args ...any) {

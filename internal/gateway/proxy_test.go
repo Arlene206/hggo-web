@@ -15,6 +15,7 @@ func TestAllowedHostRequiresDomainBoundary(t *testing.T) {
 		"api.huangguoai.com",
 		"media.example.cloudfront.net",
 		"pic.qnlycc.cn",
+		"yd-lphu-hls.tjyyjk.cn",
 	} {
 		if !proxy.allowedHost(host) {
 			t.Errorf("expected %q to be allowed", host)
@@ -26,6 +27,8 @@ func TestAllowedHostRequiresDomainBoundary(t *testing.T) {
 		"localhost",
 		"127.0.0.1",
 		"attacker.test",
+		"tjyyjk.cn.attacker.test",
+		"nottjyyjk.cn",
 	} {
 		if proxy.allowedHost(host) {
 			t.Errorf("did not expect %q to be allowed", host)
