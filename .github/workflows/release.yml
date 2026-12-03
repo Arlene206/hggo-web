@@ -29,6 +29,10 @@ jobs:
           ref: main
           path: dramora
 
+      - name: Record Dramora source revision
+        shell: bash
+        run: echo "DRAMORA_SHA=$(git -C dramora rev-parse HEAD)" >> "$GITHUB_ENV"
+
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
@@ -77,6 +81,14 @@ jobs:
             mkdir -p "release/package-$ASSET_ARCH"
             cp "release/hggo-web" "release/package-$ASSET_ARCH/hggo-web"
             cp README.md deploy/hggo-web.service deploy/hggo-web.init deploy/install.sh "release/package-$ASSET_ARCH/"
+            cp dramora/LICENSE "release/package-$ASSET_ARCH/Dramora-LICENSE"
+            cp dramora/THIRD_PARTY_NOTICES.md "release/package-$ASSET_ARCH/Dramora-THIRD-PARTY-NOTICES.md"
+            {
+              echo "Dramora repository: https://github.com/Arlene206/Dramora"
+              echo "Dramora commit: $DRAMORA_SHA"
+              echo "Dramora license: GPL-3.0 (see Dramora-LICENSE)"
+              echo "Gateway source: https://github.com/Arlene206/hggo-web"
+            } > "release/package-$ASSET_ARCH/BUILD-SOURCES.txt"
             tar -C "release/package-$ASSET_ARCH" -czf "release/hggo-web-linux-$ASSET_ARCH.tar.gz" .
             rm -rf "release/package-$ASSET_ARCH"
           }

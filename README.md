@@ -70,6 +70,10 @@ HG_PROXY_ALLOWED_DOMAINS='huangguoai.com,drleao.cn,oicawahgq.cc,cloudfront.net,p
 
 Custom domains are added to (not substituted for) the built-in list. Only add domains you trust. Do not expose this gateway to the public Internet without adding authentication and stricter access controls.
 
+## Frontend source and license
+
+The embedded browser client is built from [Arlene206/Dramora](https://github.com/Arlene206/Dramora), which is licensed under GPL-3.0. Release archives include the Dramora GPL license, third-party notices, and a `BUILD-SOURCES.txt` file recording the exact frontend commit used for that build. The Go gateway source remains available in this repository.
+
 ## Notes
 
 - The first version has no database, user-management layer, video cache, or transcoding.
