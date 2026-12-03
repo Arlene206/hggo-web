@@ -98,6 +98,7 @@ jobs:
             {
               echo "Dramora repository: https://github.com/Arlene206/Dramora"
               echo "Dramora commit: $DRAMORA_SHA"
+              echo "Dramora Web frontend: React + TypeScript + Vite (dramora/webapp)"
               echo "Dramora license: GPL-3.0 (see Dramora-LICENSE)"
               echo "Gateway source: https://github.com/Arlene206/hggo-web"
             } > "release/package-$ASSET_ARCH/BUILD-SOURCES.txt"
