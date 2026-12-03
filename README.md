@@ -68,7 +68,7 @@ Example:
 HG_PROXY_ALLOWED_DOMAINS='huangguoai.com,drleao.cn,oicawahgq.cc,cloudfront.net,pic.qnlycc.cn' ./hggo-web
 ```
 
-Only add domains you trust. Do not expose this gateway to the public Internet without adding authentication and stricter access controls.
+Custom domains are added to (not substituted for) the built-in list. Only add domains you trust. Do not expose this gateway to the public Internet without adding authentication and stricter access controls.
 
 ## Notes
 

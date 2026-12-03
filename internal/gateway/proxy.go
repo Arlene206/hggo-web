@@ -86,7 +86,10 @@ func NewFromEnvironment() *Proxy {
 	if raw == "" {
 		return New(nil)
 	}
-	return New(strings.Split(raw, ","))
+	// Custom domains extend the built-in Dramora source/CDN allow-list.
+	domains := append([]string(nil), defaultAllowedDomains...)
+	domains = append(domains, strings.Split(raw, ",")...)
+	return New(domains)
 }
 
 var getenv = os.Getenv
