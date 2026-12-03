@@ -107,16 +107,20 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	targetRaw := r.URL.Query().Get("url")
 	if targetRaw == "" || len(targetRaw) > 8192 {
+		w.Header().Set("X-Hggo-Proxy-Error", "missing or oversized target URL")
 		http.Error(w, "missing or oversized target URL", http.StatusBadRequest)
 		return
 	}
 	target, err := url.Parse(targetRaw)
 	if err != nil {
+		w.Header().Set("X-Hggo-Proxy-Error", "invalid target URL")
 		p.debugf("invalid target URL: %v", err)
 		http.Error(w, "invalid target URL", http.StatusBadRequest)
 		return
 	}
+	w.Header().Set("X-Hggo-Upstream-Host", target.Hostname())
 	if err := p.validateTarget(r.Context(), target); err != nil {
+		w.Header().Set("X-Hggo-Proxy-Error", err.Error())
 		p.debugf("blocked target host=%q reason=%v", target.Host, err)
 		http.Error(w, "upstream host is not allowed: "+err.Error(), http.StatusForbidden)
 		return
@@ -124,6 +128,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	upstreamRequest, err := http.NewRequestWithContext(r.Context(), r.Method, target.String(), r.Body)
 	if err != nil {
+		w.Header().Set("X-Hggo-Proxy-Error", "invalid upstream request")
 		p.debugf("build upstream request failed host=%q: %v", target.Host, err)
 		http.Error(w, "invalid upstream request", http.StatusBadRequest)
 		return
@@ -136,11 +141,13 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	response, err := p.client.Do(upstreamRequest)
 	if err != nil {
+		w.Header().Set("X-Hggo-Proxy-Error", "upstream connection failed")
 		p.debugf("upstream request failed host=%q: %v", target.Host, err)
 		http.Error(w, "upstream request failed: "+err.Error(), http.StatusBadGateway)
 		return
 	}
 	defer response.Body.Close()
+	w.Header().Set("X-Hggo-Upstream-Status", strconv.Itoa(response.StatusCode))
 	p.debugf("upstream response host=%q status=%d content_type=%q content_length=%d", response.Request.URL.Host, response.StatusCode, response.Header.Get("Content-Type"), response.ContentLength)
 
 	if r.Method == http.MethodHead || response.StatusCode == http.StatusNoContent || response.StatusCode == http.StatusNotModified {
@@ -167,6 +174,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		rewritten, rewriteErr := p.rewritePlaylist(r, base, body)
 		if rewriteErr != nil {
+			w.Header().Set("X-Hggo-Proxy-Error", "playlist rewrite failed")
 			p.debugf("playlist rewrite failed host=%q: %v", target.Host, rewriteErr)
 			http.Error(w, "playlist rewrite failed: "+rewriteErr.Error(), http.StatusBadGateway)
 			return

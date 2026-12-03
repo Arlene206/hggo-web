@@ -34,6 +34,7 @@ func main() {
 	proxy := gateway.NewFromEnvironment()
 	mux := http.NewServeMux()
 	mux.Handle("/__proxy", proxy)
+	mux.HandleFunc("/__debug/logs", gatewayDebugLogsHandler)
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -112,7 +113,9 @@ func requestLogger(next http.Handler) http.Handler {
 		wrapped := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(wrapped, r)
 		// Do not log query strings: proxy URLs can contain temporary CDN signatures.
-		log.Printf("%s %s %d %s", r.Method, r.URL.Path, wrapped.status, time.Since(started).Round(time.Millisecond))
+		duration := time.Since(started).Round(time.Millisecond)
+		appendGatewayLog(gatewayAccessLog{Time: time.Now().UTC().Format(time.RFC3339Nano), Method: r.Method, Path: r.URL.Path, Status: wrapped.status, Duration: duration.String(), UpstreamHost: wrapped.Header().Get("X-Hggo-Upstream-Host"), UpstreamStatus: wrapped.Header().Get("X-Hggo-Upstream-Status"), ProxyError: wrapped.Header().Get("X-Hggo-Proxy-Error")})
+		log.Printf("%s %s %d %s", r.Method, r.URL.Path, wrapped.status, duration)
 	})
 }
 
