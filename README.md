@@ -1,6 +1,6 @@
 # hggo-web
 
-`hggo-web` is a small Go home-network gateway for the Dramora Flutter Web client. It embeds the Web build into one executable and proxies API, image, and HLS/MP4 requests through the N1 host network stack. When N1 already routes outbound traffic through PassWall transparent proxy rules, Go uses normal networking and needs no separate proxy configuration.
+`hggo-web` is a small Go home-network gateway for the independent Dramora React Web client. It embeds the Web build into one executable and proxies API, image, and HLS/MP4 requests through the N1 host network stack. When N1 already routes outbound traffic through PassWall transparent proxy rules, Go uses normal networking and needs no separate proxy configuration.
 
 ## Architecture
 
@@ -9,7 +9,7 @@ PC / tablet / phone browser
         |  http://N1-LAN-IP:8080
         v
 hggo-web (Go)
-  |-- embedded Dramora Flutter Web
+  |-- embedded Dramora React Web
   |-- /__proxy?url=...  (allow-listed upstream proxy)
   `-- /health
         |
@@ -21,16 +21,17 @@ The browser talks only to the N1 origin. API calls, image URLs, playback URLs, a
 
 ## Build locally
 
-Requires Go 1.23 and Flutter 3.35.1.
+Requires Node.js 22 and Go 1.23.
 
 1. Build Dramora Web with same-origin proxying enabled:
 
    ```sh
-   cd Dramora
-   flutter pub get
-   flutter build web --release --base-href=/ --no-wasm-dry-run \
-     --dart-define=HG_API_BASE=https://thu.oicawahgq.cc \
-     --dart-define=HG_WEB_PROXY_ENABLED=true --output=../hggo-web/web/dist
+   cd Dramora/webapp
+   npm install
+   npm run typecheck
+   npm test
+   VITE_HG_API_BASE=https://thu.oicawahgq.cc VITE_HG_WEB_PROXY_ENABLED=true npm run build -- --base=/
+   cp -a dist/. ../../hggo-web/web/dist/
    ```
 
 2. Build and test Go:
@@ -77,7 +78,7 @@ The embedded browser client is built from [Arlene206/Dramora](https://github.com
 
 ## Notes
 
-- The first version has no database, user-management layer, video cache, or transcoding.
+- The gateway embeds a static React build and has no Node.js runtime dependency. The first version has no database, user-management layer, video cache, or transcoding.
 - Playback depends on browser codec support and on the upstream site returning playable streams. Some HEVC streams may not be supported by every desktop browser; H.264/main streams are preferred where available.
 - HLS manifests are rewritten so nested playlists, media segments, and HTTP(S) key/map URIs continue through N1. Unapproved media domains fail closed rather than causing the browser to connect to them directly.
 - Your browser's watch history and preferences remain local to that browser, as in the current Dramora Web client.

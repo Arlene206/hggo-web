@@ -56,6 +56,8 @@ jobs:
           mkdir -p web/dist
           rm -rf web/dist/*
           cp -a dramora/webapp/dist/. web/dist/
+          test -s web/dist/index.html
+          find web/dist/assets -maxdepth 1 -type f -name '*.js' -print -quit | grep -q .
 
       - name: Set up Go
         uses: actions/setup-go@v5
