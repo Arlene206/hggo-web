@@ -48,7 +48,11 @@ Requires Go 1.23 and Flutter 3.35.1.
 
 Open `http://N1-LAN-IP:8080/` from any device on the LAN. Health check: `http://N1-LAN-IP:8080/health`.
 
-For a systemd install, download the matching Linux archive from GitHub Releases and run `sudo sh install.sh` after extracting it. The included `deploy/install.sh` can also download the latest architecture-specific release on supported systems.
+For an OpenWrt N1, download the Linux ARM64 archive and run `sh install.sh` as root after extracting it; the installer registers `/etc/init.d/hggo-web` with procd and enables it at boot. On Debian/Armbian/Ubuntu, the same installer registers the included systemd unit. The installer can also download the latest architecture-specific release on supported systems.
+
+## OpenWrt and systemd startup
+
+The release archive includes both an OpenWrt procd init script and a systemd unit. The installer detects `/etc/rc.common` first (OpenWrt), otherwise it uses systemd. The service binds to `0.0.0.0:8080` by default and starts automatically after reboot.
 
 ## PassWall
 

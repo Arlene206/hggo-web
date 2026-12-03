@@ -29,8 +29,17 @@ fi
 tar -xzf "$TMP_DIR/hggo-web.tar.gz" -C "$TMP_DIR"
 install -d /opt/hggo-web
 install -m 0755 "$TMP_DIR/hggo-web" /opt/hggo-web/hggo-web
-install -m 0644 "$TMP_DIR/hggo-web.service" /etc/systemd/system/hggo-web.service
-systemctl daemon-reload
-systemctl enable --now hggo-web.service
+
+if [ -e /etc/rc.common ]; then
+  install -m 0755 "$TMP_DIR/hggo-web.init" /etc/init.d/hggo-web
+  /etc/init.d/hggo-web enable
+  /etc/init.d/hggo-web restart 2>/dev/null || /etc/init.d/hggo-web start
+elif command -v systemctl >/dev/null 2>&1; then
+  install -m 0644 "$TMP_DIR/hggo-web.service" /etc/systemd/system/hggo-web.service
+  systemctl daemon-reload
+  systemctl enable --now hggo-web.service
+else
+  echo "Binary installed in /opt/hggo-web. Configure your init system to run it with --listen 0.0.0.0:8080."
+fi
 
 echo "hggo-web installed. Open http://<N1-LAN-IP>:8080/"

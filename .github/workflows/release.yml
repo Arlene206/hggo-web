@@ -75,7 +75,7 @@ jobs:
             fi
             mkdir -p "release/package-$ARCH"
             cp "release/hggo-web" "release/package-$ARCH/hggo-web"
-            cp README.md deploy/hggo-web.service deploy/install.sh "release/package-$ARCH/"
+            cp README.md deploy/hggo-web.service deploy/hggo-web.init deploy/install.sh "release/package-$ARCH/"
             tar -C "release/package-$ARCH" -czf "release/hggo-web-linux-$ARCH.tar.gz" .
             rm -rf "release/package-$ARCH"
           }
