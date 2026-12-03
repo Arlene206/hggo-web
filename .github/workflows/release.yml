@@ -36,23 +36,26 @@ jobs:
         shell: bash
         run: echo "DRAMORA_SHA=$(git -C dramora rev-parse HEAD)" >> "$GITHUB_ENV"
 
-      - name: Set up Flutter
-        uses: subosito/flutter-action@v2
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
         with:
-          channel: stable
-          flutter-version: 3.35.1
-          cache: true
+          node-version: "22"
 
-      - name: Build Dramora Web for same-origin proxy
-        working-directory: dramora
+      - name: Build independent Dramora React Web frontend
+        env:
+          VITE_HG_API_BASE: ${{ env.HG_API_BASE }}
+          VITE_HG_WEB_PROXY_ENABLED: "true"
         run: |
-          flutter pub get
-          flutter analyze
-          flutter test
-          flutter build web --release --base-href=/ --no-wasm-dry-run \
-            --dart-define="HG_API_BASE=$HG_API_BASE" \
-            --dart-define=HG_WEB_PROXY_ENABLED=true \
-            --output=../web/dist
+          set -euo pipefail
+          cd dramora/webapp
+          npm install --no-audit --no-fund
+          npm run typecheck
+          npm test
+          npm run build -- --base=/
+          cd ../..
+          mkdir -p web/dist
+          rm -rf web/dist/*
+          cp -a dramora/webapp/dist/. web/dist/
 
       - name: Set up Go
         uses: actions/setup-go@v5
