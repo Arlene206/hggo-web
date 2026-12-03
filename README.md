@@ -29,6 +29,7 @@ Requires Go 1.23 and Flutter 3.35.1.
    cd Dramora
    flutter pub get
    flutter build web --release --base-href=/ --no-wasm-dry-run \
+     --dart-define=HG_API_BASE=https://thu.oicawahgq.cc \
      --dart-define=HG_WEB_PROXY_ENABLED=true --output=../hggo-web/web/dist
    ```
 

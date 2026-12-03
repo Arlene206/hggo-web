@@ -14,6 +14,9 @@ concurrency:
   group: hggo-web-release
   cancel-in-progress: false
 
+env:
+  HG_API_BASE: https://thu.oicawahgq.cc
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -47,6 +50,7 @@ jobs:
           flutter analyze
           flutter test
           flutter build web --release --base-href=/ --no-wasm-dry-run \
+            --dart-define="HG_API_BASE=$HG_API_BASE" \
             --dart-define=HG_WEB_PROXY_ENABLED=true \
             --output=../web/dist
 
