@@ -125,4 +125,5 @@ jobs:
               --notes-file README.md
             exit 0
           fi
+          gh release delete-asset "$TAG" hggo-web-linux-arm.tar.gz --yes || true
           gh release upload "$TAG" release/* --clobber
