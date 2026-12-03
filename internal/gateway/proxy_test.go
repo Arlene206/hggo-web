@@ -89,3 +89,31 @@ func TestNormalizeDomainsDeduplicatesAndSupportsWildcards(t *testing.T) {
 		t.Fatalf("unexpected normalized domains: %#v", got)
 	}
 }
+
+func TestDebugModeIsExplicitlyOptIn(t *testing.T) {
+	originalGetenv := getenv
+	t.Cleanup(func() { getenv = originalGetenv })
+
+	cases := []struct {
+		value string
+		want  bool
+	}{
+		{value: "", want: false},
+		{value: "0", want: false},
+		{value: "false", want: false},
+		{value: "1", want: true},
+		{value: "true", want: true},
+		{value: "TRUE", want: true},
+	}
+	for _, tc := range cases {
+		getenv = func(key string) string {
+			if key == "HGGO_DEBUG" {
+				return tc.value
+			}
+			return ""
+		}
+		if got := NewFromEnvironment().debug; got != tc.want {
+			t.Errorf("HGGO_DEBUG=%q: got %v, want %v", tc.value, got, tc.want)
+		}
+	}
+}
