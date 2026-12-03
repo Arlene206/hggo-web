@@ -55,6 +55,9 @@ func main() {
 
 	log.Printf("hggo-web %s listening on %s", version, *listen)
 	log.Printf("proxy uses the host network routing; configure PassWall transparent routing on N1")
+	if strings.EqualFold(envOr("HGGO_DEBUG", "0"), "1") || strings.EqualFold(envOr("HGGO_DEBUG", "0"), "true") {
+		log.Printf("DEBUG logging enabled (HGGO_DEBUG=1)")
+	}
 	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("HTTP server: %v", err)
 	}
