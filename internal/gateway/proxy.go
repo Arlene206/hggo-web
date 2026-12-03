@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -46,6 +47,7 @@ type Proxy struct {
 	allowedDomains []string
 	client         *http.Client
 	resolver       *net.Resolver
+	debug          bool
 }
 
 func New(allowedDomains []string) *Proxy {
@@ -57,6 +59,7 @@ func New(allowedDomains []string) *Proxy {
 	p := &Proxy{
 		allowedDomains: domains,
 		resolver:       net.DefaultResolver,
+		debug:          strings.EqualFold(strings.TrimSpace(getenv("HGGO_DEBUG")), "1") || strings.EqualFold(strings.TrimSpace(getenv("HGGO_DEBUG")), "true"),
 	}
 	transport := &http.Transport{
 		Proxy:                 nil, // Use N1's normal routing table/transparent PassWall rules.
@@ -109,16 +112,19 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	target, err := url.Parse(targetRaw)
 	if err != nil {
+		p.debugf("invalid target URL: %v", err)
 		http.Error(w, "invalid target URL", http.StatusBadRequest)
 		return
 	}
 	if err := p.validateTarget(r.Context(), target); err != nil {
-		http.Error(w, "upstream host is not allowed", http.StatusForbidden)
+		p.debugf("blocked target host=%q reason=%v", target.Host, err)
+		http.Error(w, "upstream host is not allowed: "+err.Error(), http.StatusForbidden)
 		return
 	}
 
 	upstreamRequest, err := http.NewRequestWithContext(r.Context(), r.Method, target.String(), r.Body)
 	if err != nil {
+		p.debugf("build upstream request failed host=%q: %v", target.Host, err)
 		http.Error(w, "invalid upstream request", http.StatusBadRequest)
 		return
 	}
@@ -130,10 +136,12 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	response, err := p.client.Do(upstreamRequest)
 	if err != nil {
-		http.Error(w, "upstream request failed", http.StatusBadGateway)
+		p.debugf("upstream request failed host=%q: %v", target.Host, err)
+		http.Error(w, "upstream request failed: "+err.Error(), http.StatusBadGateway)
 		return
 	}
 	defer response.Body.Close()
+	p.debugf("upstream response host=%q status=%d content_type=%q content_length=%d", response.Request.URL.Host, response.StatusCode, response.Header.Get("Content-Type"), response.ContentLength)
 
 	if r.Method == http.MethodHead || response.StatusCode == http.StatusNoContent || response.StatusCode == http.StatusNotModified {
 		copyResponseHeaders(w.Header(), response.Header)
@@ -144,10 +152,12 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if response.StatusCode >= 200 && response.StatusCode < 300 && isPlaylist(target, response.Header) {
 		body, readErr := io.ReadAll(io.LimitReader(response.Body, maxPlaylistBytes+1))
 		if readErr != nil {
+			p.debugf("read playlist failed host=%q: %v", target.Host, readErr)
 			http.Error(w, "unable to read upstream playlist", http.StatusBadGateway)
 			return
 		}
 		if len(body) > maxPlaylistBytes {
+			p.debugf("playlist too large host=%q bytes=%d", target.Host, len(body))
 			http.Error(w, "upstream playlist exceeds the rewrite size limit", http.StatusBadGateway)
 			return
 		}
@@ -157,7 +167,8 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		rewritten, rewriteErr := p.rewritePlaylist(r, base, body)
 		if rewriteErr != nil {
-			http.Error(w, "playlist contains a media host that is not allowed", http.StatusBadGateway)
+			p.debugf("playlist rewrite failed host=%q: %v", target.Host, rewriteErr)
+			http.Error(w, "playlist rewrite failed: "+rewriteErr.Error(), http.StatusBadGateway)
 			return
 		}
 		copyResponseHeaders(w.Header(), response.Header)
@@ -173,6 +184,12 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	copyResponseHeaders(w.Header(), response.Header)
 	w.WriteHeader(response.StatusCode)
 	_, _ = io.Copy(w, response.Body)
+}
+
+func (p *Proxy) debugf(format string, args ...any) {
+	if p.debug {
+		log.Printf("DEBUG proxy: "+format, args...)
+	}
 }
 
 func (p *Proxy) rewritePlaylist(request *http.Request, base *url.URL, body []byte) ([]byte, error) {
