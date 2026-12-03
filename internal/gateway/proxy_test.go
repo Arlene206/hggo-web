@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestAllowedHostRequiresDomainBoundary(t *testing.T) {
@@ -149,7 +150,7 @@ func TestImageRequestsDoNotForwardRangeHeaders(t *testing.T) {
 }
 
 func TestRetryableUpstreamStatus(t *testing.T) {
-	for _, status := range []int{http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout} {
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout} {
 		if !retryableUpstreamStatus(status) {
 			t.Errorf("expected status %d to be retryable", status)
 		}
@@ -161,6 +162,27 @@ func TestRetryableUpstreamStatus(t *testing.T) {
 	}
 }
 
+
+func TestRetryDelayHonorsRetryAfterForRateLimitedResponses(t *testing.T) {
+	response := &http.Response{
+		StatusCode: http.StatusTooManyRequests,
+		Header:     make(http.Header),
+	}
+	response.Header.Set("Retry-After", "2")
+	if got := retryDelay(response, 0); got != 2*time.Second {
+		t.Fatalf("retry delay = %v, want 2s", got)
+	}
+
+	response.Header.Set("Retry-After", "99")
+	if got := retryDelay(response, 0); got != 3*time.Second {
+		t.Fatalf("retry delay = %v, want capped 3s", got)
+	}
+
+	response.Header.Set("Retry-After", "invalid")
+	if got := retryDelay(response, 0); got < 500*time.Millisecond {
+		t.Fatalf("retry delay = %v, want at least 500ms fallback", got)
+	}
+}
 
 func TestPrepareImageBodyDecryptsAES128CBCWithoutPadding(t *testing.T) {
 	target, err := url.Parse("https://pic.qnlycc.cn/upload/poster.jpg?auth_key=example")

@@ -166,24 +166,43 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.debugf("upstream response host=%q status=%d content_type=%q content_length=%d", response.Request.URL.Host, response.StatusCode, response.Header.Get("Content-Type"), response.ContentLength)
 
 
-	if r.Method == http.MethodGet && isEncryptedImageTarget(target) &&
-		response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices {
+	if r.Method == http.MethodGet && isEncryptedImageTarget(target) {
+		imageStarted := time.Now()
+		upstreamType := response.Header.Get("Content-Type")
+		w.Header().Set("X-Hggo-Image-Upstream-Status", strconv.Itoa(response.StatusCode))
+		w.Header().Set("X-Hggo-Image-Upstream-Type", upstreamType)
+
+		if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+			copyResponseHeaders(w.Header(), response.Header)
+			w.Header().Set("X-Hggo-Image-Decode", "skipped")
+			w.Header().Set("X-Hggo-Proxy-Error", fmt.Sprintf("upstream image HTTP %d", response.StatusCode))
+			logImageResult(target, response.StatusCode, upstreamType, int(response.ContentLength), "upstream_http_error", imageStarted)
+			w.WriteHeader(response.StatusCode)
+			_, _ = io.Copy(w, response.Body)
+			return
+		}
+
 		body, readErr := io.ReadAll(io.LimitReader(response.Body, maxImageBytes+1))
 		if readErr != nil {
 			w.Header().Set("X-Hggo-Proxy-Error", "unable to read image response")
-			p.debugf("read image failed host=%q: %v", target.Host, readErr)
+			w.Header().Set("X-Hggo-Image-Decode", "failed")
+			logImageResult(target, response.StatusCode, upstreamType, 0, "read_failed", imageStarted)
 			http.Error(w, "unable to read upstream image", http.StatusBadGateway)
 			return
 		}
+		w.Header().Set("X-Hggo-Image-Upstream-Bytes", strconv.Itoa(len(body)))
 		if len(body) > maxImageBytes {
 			w.Header().Set("X-Hggo-Proxy-Error", "image exceeds size limit")
+			w.Header().Set("X-Hggo-Image-Decode", "failed")
+			logImageResult(target, response.StatusCode, upstreamType, len(body), "image_too_large", imageStarted)
 			http.Error(w, "upstream image exceeds the size limit", http.StatusBadGateway)
 			return
 		}
 		imageBody, imageType, transformed, decodeErr := prepareImageBody(target, body)
 		if decodeErr != nil {
-			w.Header().Set("X-Hggo-Proxy-Error", "image decrypt failed")
-			p.debugf("image decrypt failed host=%q bytes=%d: %v", target.Host, len(body), decodeErr)
+			w.Header().Set("X-Hggo-Proxy-Error", "image decrypt failed: "+decodeErr.Error())
+			w.Header().Set("X-Hggo-Image-Decode", "failed")
+			logImageResult(target, response.StatusCode, upstreamType, len(body), "decode_failed: "+decodeErr.Error(), imageStarted)
 			http.Error(w, "upstream image decrypt failed: "+decodeErr.Error(), http.StatusBadGateway)
 			return
 		}
@@ -193,13 +212,21 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", strconv.Itoa(len(imageBody)))
 		w.Header().Del("Content-Range")
 		w.Header().Del("Accept-Ranges")
+		w.Header().Set("X-Hggo-Image-Decode", map[bool]string{true: "aes-128-cbc", false: "plain"}[transformed])
+		w.Header().Set("X-Hggo-Image-Format", imageType)
 		if transformed {
 			w.Header().Set("X-Hggo-Image-Transformed", "aes-128-cbc")
 		}
 		// Return the decoded complete image to the browser.
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(imageBody)
+		logImageResult(target, response.StatusCode, upstreamType, len(body), w.Header().Get("X-Hggo-Image-Decode"), imageStarted)
 		return
+	}
+
+	if r.Method == http.MethodHead && isEncryptedImageTarget(target) {
+		w.Header().Set("X-Hggo-Image-Upstream-Status", strconv.Itoa(response.StatusCode))
+		w.Header().Set("X-Hggo-Image-Upstream-Type", response.Header.Get("Content-Type"))
 	}
 
 	if r.Method == http.MethodHead || response.StatusCode == http.StatusNoContent || response.StatusCode == http.StatusNotModified {
@@ -267,12 +294,13 @@ func (p *Proxy) doWithRetry(request *http.Request) (*http.Response, error) {
 		if !retry || attempt == attempts-1 || request.Context().Err() != nil {
 			return response, err
 		}
+		delay := retryDelay(response, attempt)
 		if response != nil {
 			_, _ = io.Copy(io.Discard, response.Body)
 			_ = response.Body.Close()
 			response = nil
 		}
-		timer := time.NewTimer(time.Duration(150*(attempt+1)) * time.Millisecond)
+		timer := time.NewTimer(delay)
 		select {
 		case <-request.Context().Done():
 			timer.Stop()
@@ -284,7 +312,55 @@ func (p *Proxy) doWithRetry(request *http.Request) (*http.Response, error) {
 }
 
 func retryableUpstreamStatus(status int) bool {
-	return status == http.StatusBadGateway || status == http.StatusServiceUnavailable || status == http.StatusGatewayTimeout
+	return status == http.StatusTooManyRequests ||
+		status == http.StatusBadGateway ||
+		status == http.StatusServiceUnavailable ||
+		status == http.StatusGatewayTimeout
+}
+
+// retryDelay honors Retry-After for rate-limited CDN responses, with a bounded
+// wait so a broken or hostile header cannot stall the gateway for a long time.
+func retryDelay(response *http.Response, attempt int) time.Duration {
+	fallback := time.Duration(150*(attempt+1)) * time.Millisecond
+	if response == nil || response.StatusCode != http.StatusTooManyRequests {
+		return fallback
+	}
+
+	retryAfter := strings.TrimSpace(response.Header.Get("Retry-After"))
+	if seconds, err := strconv.Atoi(retryAfter); err == nil {
+		delay := time.Duration(seconds) * time.Second
+		if delay < 200*time.Millisecond {
+			delay = 200 * time.Millisecond
+		}
+		if delay > 3*time.Second {
+			delay = 3 * time.Second
+		}
+		return delay
+	}
+	if retryAt, err := http.ParseTime(retryAfter); err == nil {
+		delay := time.Until(retryAt)
+		if delay < 200*time.Millisecond {
+			delay = 200 * time.Millisecond
+		}
+		if delay > 3*time.Second {
+			delay = 3 * time.Second
+		}
+		return delay
+	}
+	if fallback < 500*time.Millisecond {
+		return 500 * time.Millisecond
+	}
+	return fallback
+}
+
+// logImageResult deliberately omits the query string because image URLs may
+// contain short-lived auth_key signatures.
+func logImageResult(target *url.URL, status int, contentType string, size int, outcome string, started time.Time) {
+	if target == nil {
+		return
+	}
+	log.Printf("image proxy host=%q path=%q upstream_status=%d upstream_type=%q upstream_bytes=%d outcome=%q elapsed_ms=%d",
+		target.Hostname(), target.EscapedPath(), status, contentType, size, outcome, time.Since(started).Milliseconds())
 }
 
 
