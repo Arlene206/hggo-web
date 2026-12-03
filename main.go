@@ -93,9 +93,13 @@ func newStaticHandler(assets fs.FS) (http.Handler, error) {
 
 		// Flutter web uses client-side routes; return index.html for unknown paths.
 		w.Header().Set("Cache-Control", "no-cache")
-		fallback := r.Clone(r.Context())
-		fallback.URL.Path = "/index.html"
-		files.ServeHTTP(w, fallback)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		index, err := fs.ReadFile(dist, "index.html")
+		if err != nil {
+			http.Error(w, "embedded web entrypoint is missing", http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write(index)
 	}), nil
 }
 
