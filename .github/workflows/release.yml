@@ -50,7 +50,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.23.x'
-          cache: true
+          cache: false
 
       - name: Test Go gateway
         run: go test ./...
@@ -64,6 +64,7 @@ jobs:
           build_one() {
             ARCH="$1"
             GOARM_VALUE="${2:-}"
+            ASSET_ARCH="${3:-$ARCH}"
             if [ -n "$GOARM_VALUE" ]; then
               CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" GOARM="$GOARM_VALUE" \
                 go build -trimpath -ldflags="-s -w -X main.version=v$VERSION" \
@@ -73,15 +74,15 @@ jobs:
                 go build -trimpath -ldflags="-s -w -X main.version=v$VERSION" \
                 -o "release/hggo-web" .
             fi
-            mkdir -p "release/package-$ARCH"
-            cp "release/hggo-web" "release/package-$ARCH/hggo-web"
-            cp README.md deploy/hggo-web.service deploy/hggo-web.init deploy/install.sh "release/package-$ARCH/"
-            tar -C "release/package-$ARCH" -czf "release/hggo-web-linux-$ARCH.tar.gz" .
-            rm -rf "release/package-$ARCH"
+            mkdir -p "release/package-$ASSET_ARCH"
+            cp "release/hggo-web" "release/package-$ASSET_ARCH/hggo-web"
+            cp README.md deploy/hggo-web.service deploy/hggo-web.init deploy/install.sh "release/package-$ASSET_ARCH/"
+            tar -C "release/package-$ASSET_ARCH" -czf "release/hggo-web-linux-$ASSET_ARCH.tar.gz" .
+            rm -rf "release/package-$ASSET_ARCH"
           }
           build_one arm64
           build_one amd64
-          build_one arm 7
+          build_one arm 7 armv7
           rm -f release/hggo-web
           sha256sum release/*.tar.gz > release/SHA256SUMS.txt
 
