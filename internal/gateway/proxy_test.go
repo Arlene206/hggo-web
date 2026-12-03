@@ -1,7 +1,10 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -154,6 +157,84 @@ func TestRetryableUpstreamStatus(t *testing.T) {
 	for _, status := range []int{http.StatusOK, http.StatusPartialContent, http.StatusForbidden, http.StatusNotFound, http.StatusInternalServerError} {
 		if retryableUpstreamStatus(status) {
 			t.Errorf("did not expect status %d to be retryable", status)
+		}
+	}
+}
+
+
+func TestPrepareImageBodyDecryptsAES128CBCWithoutPadding(t *testing.T) {
+	target, err := url.Parse("https://pic.qnlycc.cn/upload/poster.jpg?auth_key=example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := make([]byte, 32)
+	copy(plain, []byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46})
+	copy(plain[24:], []byte{0xff, 0xd9})
+	block, err := aes.NewCipher([]byte(imageCipherKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	encrypted := make([]byte, len(plain))
+	cipher.NewCBCEncrypter(block, []byte(imageCipherIV)).CryptBlocks(encrypted, plain)
+
+	decoded, contentType, transformed, err := prepareImageBody(target, encrypted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !transformed {
+		t.Fatal("expected encrypted image to be transformed")
+	}
+	if contentType != "image/jpeg" {
+		t.Fatalf("content type = %q, want image/jpeg", contentType)
+	}
+	if !bytes.Equal(decoded, plain) {
+		t.Fatal("decrypted image does not match original bytes")
+	}
+}
+
+func TestPrepareImageBodyKeepsAlreadyDecodedImage(t *testing.T) {
+	target, _ := url.Parse("https://pic.qnlycc.cn/upload/poster.png")
+	plain := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0}
+	decoded, contentType, transformed, err := prepareImageBody(target, plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if transformed {
+		t.Fatal("plain image must not be decrypted")
+	}
+	if contentType != "image/png" || !bytes.Equal(decoded, plain) {
+		t.Fatalf("unexpected image result: type=%q bytes=%v", contentType, decoded)
+	}
+}
+
+func TestPrepareImageBodyRejectsInvalidCiphertext(t *testing.T) {
+	target, _ := url.Parse("https://pic.qnlycc.cn/upload/poster.jpg")
+	if _, _, _, err := prepareImageBody(target, []byte("too short")); err == nil {
+		t.Fatal("expected invalid AES block length to fail")
+	}
+	if _, _, _, err := prepareImageBody(target, make([]byte, aes.BlockSize)); err == nil {
+		t.Fatal("expected non-image decrypted bytes to fail")
+	}
+}
+
+func TestEncryptedImageTargetRequiresPicHostAndImageExtension(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want bool
+	}{
+		{"https://pic.qnlycc.cn/poster.jpg", true},
+		{"https://pic.drleao.cn/poster.png", true},
+		{"https://tp4.qnlycc.cn/segment.ts", false},
+		{"https://pic.qnlycc.cn/segment.ts", false},
+		{"https://attacker.test/poster.jpg", false},
+	}
+	for _, tc := range cases {
+		target, err := url.Parse(tc.raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := isEncryptedImageTarget(target); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.raw, got, tc.want)
 		}
 	}
 }

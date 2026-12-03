@@ -2,6 +2,8 @@ package gateway
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"fmt"
 	"io"
 	"log"
@@ -18,6 +20,11 @@ import (
 )
 
 const maxPlaylistBytes = 4 << 20
+const maxImageBytes = 20 << 20
+
+// Current Huangguo image CDN protocol: AES-128-CBC with no padding.
+const imageCipherKey = "f5d965df75336270"
+const imageCipherIV = "97b60394abc2fbe1"
 
 var uriAttribute = regexp.MustCompile(`URI="([^"]+)"`)
 
@@ -41,6 +48,9 @@ var defaultAllowedDomains = []string{
 	"cloudfront.net",
 	"tjyyjk.cn",
 	"qnlycc.cn",
+	"eanfog.cn",
+	"zdmhyg.cn",
+	"tuafjz.cn",
 	"api.github.com",
 	"cdn.jsdelivr.net",
 	"raw.githubusercontent.com",
@@ -155,6 +165,43 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Hggo-Upstream-Status", strconv.Itoa(response.StatusCode))
 	p.debugf("upstream response host=%q status=%d content_type=%q content_length=%d", response.Request.URL.Host, response.StatusCode, response.Header.Get("Content-Type"), response.ContentLength)
 
+
+	if r.Method == http.MethodGet && isEncryptedImageTarget(target) &&
+		response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices {
+		body, readErr := io.ReadAll(io.LimitReader(response.Body, maxImageBytes+1))
+		if readErr != nil {
+			w.Header().Set("X-Hggo-Proxy-Error", "unable to read image response")
+			p.debugf("read image failed host=%q: %v", target.Host, readErr)
+			http.Error(w, "unable to read upstream image", http.StatusBadGateway)
+			return
+		}
+		if len(body) > maxImageBytes {
+			w.Header().Set("X-Hggo-Proxy-Error", "image exceeds size limit")
+			http.Error(w, "upstream image exceeds the size limit", http.StatusBadGateway)
+			return
+		}
+		imageBody, imageType, transformed, decodeErr := prepareImageBody(target, body)
+		if decodeErr != nil {
+			w.Header().Set("X-Hggo-Proxy-Error", "image decrypt failed")
+			p.debugf("image decrypt failed host=%q bytes=%d: %v", target.Host, len(body), decodeErr)
+			http.Error(w, "upstream image decrypt failed: "+decodeErr.Error(), http.StatusBadGateway)
+			return
+		}
+		copyResponseHeaders(w.Header(), response.Header)
+		normalizeImageResponseHeaders(w.Header(), effectiveResponseURL(response, target))
+		w.Header().Set("Content-Type", imageType)
+		w.Header().Set("Content-Length", strconv.Itoa(len(imageBody)))
+		w.Header().Del("Content-Range")
+		w.Header().Del("Accept-Ranges")
+		if transformed {
+			w.Header().Set("X-Hggo-Image-Transformed", "aes-128-cbc")
+		}
+		// Return the decoded complete image to the browser.
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(imageBody)
+		return
+	}
+
 	if r.Method == http.MethodHead || response.StatusCode == http.StatusNoContent || response.StatusCode == http.StatusNotModified {
 		copyResponseHeaders(w.Header(), response.Header)
 		normalizeImageResponseHeaders(w.Header(), effectiveResponseURL(response, target))
@@ -238,6 +285,73 @@ func (p *Proxy) doWithRetry(request *http.Request) (*http.Response, error) {
 
 func retryableUpstreamStatus(status int) bool {
 	return status == http.StatusBadGateway || status == http.StatusServiceUnavailable || status == http.StatusGatewayTimeout
+}
+
+
+func isEncryptedImageTarget(target *url.URL) bool {
+	if target == nil || !strings.HasPrefix(strings.ToLower(target.Hostname()), "pic.") {
+		return false
+	}
+	return isImageExtension(strings.ToLower(path.Ext(target.Path)))
+}
+
+// prepareImageBody handles the source's AES-CBC/no-padding cover protocol.
+// Plain image payloads are accepted too, to remain compatible with CDN changes.
+func prepareImageBody(target *url.URL, body []byte) ([]byte, string, bool, error) {
+	if !isEncryptedImageTarget(target) {
+		return body, "", false, fmt.Errorf("not an encrypted image URL")
+	}
+	if contentType := detectImageContentType(body); contentType != "" {
+		return body, contentType, false, nil
+	}
+	if len(body) == 0 || len(body)%aes.BlockSize != 0 {
+		return nil, "", false, fmt.Errorf("encrypted image length %d is not a non-zero AES block multiple", len(body))
+	}
+	block, err := aes.NewCipher([]byte(imageCipherKey))
+	if err != nil {
+		return nil, "", false, fmt.Errorf("initialize AES-128: %w", err)
+	}
+	plain := make([]byte, len(body))
+	cipher.NewCBCDecrypter(block, []byte(imageCipherIV)).CryptBlocks(plain, body)
+	contentType := detectImageContentType(plain)
+	if contentType == "" {
+		return nil, "", false, fmt.Errorf("decrypted payload has no recognized image signature")
+	}
+	return plain, contentType, true, nil
+}
+
+func detectImageContentType(data []byte) string {
+	if len(data) >= 3 && data[0] == 0xff && data[1] == 0xd8 && data[2] == 0xff {
+		return "image/jpeg"
+	}
+	if len(data) >= 8 && string(data[:8]) == "\x89PNG\r\n\x1a\n" {
+		return "image/png"
+	}
+	if len(data) >= 6 && (string(data[:6]) == "GIF87a" || string(data[:6]) == "GIF89a") {
+		return "image/gif"
+	}
+	if len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP" {
+		return "image/webp"
+	}
+	if len(data) >= 2 && string(data[:2]) == "BM" {
+		return "image/bmp"
+	}
+	if len(data) >= 4 && string(data[:4]) == "\x00\x00\x01\x00" {
+		return "image/x-icon"
+	}
+	if len(data) >= 12 && string(data[4:8]) == "ftyp" {
+		brand := string(data[8:12])
+		if brand == "avif" || brand == "avis" {
+			return "image/avif"
+		}
+	}
+	if len(data) > 4 {
+		prefix := strings.TrimSpace(strings.ToLower(string(data[:min(len(data), 256)])))
+		if strings.HasPrefix(prefix, "<svg") || strings.HasPrefix(prefix, "<?xml") {
+			return "image/svg+xml"
+		}
+	}
+	return ""
 }
 
 // effectiveResponseURL returns the final URL after any allowed redirects.
