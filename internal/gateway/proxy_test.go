@@ -121,3 +121,39 @@ func TestDebugModeIsExplicitlyOptIn(t *testing.T) {
 		}
 	}
 }
+
+
+func TestImageRequestsDoNotForwardRangeHeaders(t *testing.T) {
+	imageURL, err := url.Parse("https://pic.qnlycc.cn/upload/poster.jpg?auth_key=abc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	headers := make(http.Header)
+	headers.Set("Range", "bytes=0-2047")
+	headers.Set("If-Range", "etag-value")
+	normalizeImageRequestHeaders(headers, imageURL)
+	if headers.Get("Range") != "" || headers.Get("If-Range") != "" {
+		t.Fatalf("image request retained partial range headers: %#v", headers)
+	}
+
+	mediaURL, _ := url.Parse("https://tp4.qnlycc.cn/video/segment.ts")
+	mediaHeaders := make(http.Header)
+	mediaHeaders.Set("Range", "bytes=0-2047")
+	normalizeImageRequestHeaders(mediaHeaders, mediaURL)
+	if mediaHeaders.Get("Range") != "bytes=0-2047" {
+		t.Fatal("video segment range request must be preserved")
+	}
+}
+
+func TestRetryableUpstreamStatus(t *testing.T) {
+	for _, status := range []int{http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout} {
+		if !retryableUpstreamStatus(status) {
+			t.Errorf("expected status %d to be retryable", status)
+		}
+	}
+	for _, status := range []int{http.StatusOK, http.StatusPartialContent, http.StatusForbidden, http.StatusNotFound, http.StatusInternalServerError} {
+		if retryableUpstreamStatus(status) {
+			t.Errorf("did not expect status %d to be retryable", status)
+		}
+	}
+}

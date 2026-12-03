@@ -70,6 +70,7 @@ func New(allowedDomains []string) *Proxy {
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          64,
 		MaxIdleConnsPerHost:   8,
+		MaxConnsPerHost:       8,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   12 * time.Second,
 		ResponseHeaderTimeout: 35 * time.Second,
@@ -137,12 +138,13 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	copyRequestHeaders(upstreamRequest.Header, r.Header)
+	normalizeImageRequestHeaders(upstreamRequest.Header, target)
 	upstreamRequest.Header.Set("Accept-Encoding", "identity")
 	upstreamRequest.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 	upstreamRequest.Header.Set("Referer", target.Scheme+"://"+target.Host+"/")
 	upstreamRequest.ContentLength = r.ContentLength
 
-	response, err := p.client.Do(upstreamRequest)
+	response, err := p.doWithRetry(upstreamRequest)
 	if err != nil {
 		w.Header().Set("X-Hggo-Proxy-Error", "upstream connection failed")
 		p.debugf("upstream request failed host=%q: %v", target.Host, err)
@@ -199,6 +201,45 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.Copy(w, response.Body)
 }
 
+
+func (p *Proxy) doWithRetry(request *http.Request) (*http.Response, error) {
+	attempts := 1
+	if request.Method == http.MethodGet || request.Method == http.MethodHead {
+		attempts = 3
+	}
+	var response *http.Response
+	var err error
+	for attempt := 0; attempt < attempts; attempt++ {
+		outgoing := request
+		if attempt > 0 {
+			outgoing = request.Clone(request.Context())
+			outgoing.Header = request.Header.Clone()
+		}
+		response, err = p.client.Do(outgoing)
+		retry := err != nil || (response != nil && retryableUpstreamStatus(response.StatusCode))
+		if !retry || attempt == attempts-1 || request.Context().Err() != nil {
+			return response, err
+		}
+		if response != nil {
+			_, _ = io.Copy(io.Discard, response.Body)
+			_ = response.Body.Close()
+			response = nil
+		}
+		timer := time.NewTimer(time.Duration(150*(attempt+1)) * time.Millisecond)
+		select {
+		case <-request.Context().Done():
+			timer.Stop()
+			return nil, request.Context().Err()
+		case <-timer.C:
+		}
+	}
+	return response, err
+}
+
+func retryableUpstreamStatus(status int) bool {
+	return status == http.StatusBadGateway || status == http.StatusServiceUnavailable || status == http.StatusGatewayTimeout
+}
+
 // effectiveResponseURL returns the final URL after any allowed redirects.
 func effectiveResponseURL(response *http.Response, fallback *url.URL) *url.URL {
 	if response != nil && response.Request != nil && response.Request.URL != nil {
@@ -244,6 +285,20 @@ func normalizeImageResponseHeaders(headers http.Header, target *url.URL) {
 		}
 	}
 	headers.Del("Content-Disposition")
+}
+
+
+func normalizeImageRequestHeaders(headers http.Header, target *url.URL) {
+	if target == nil {
+		return
+	}
+	extension := strings.ToLower(path.Ext(target.Path))
+	if isImageExtension(extension) {
+		// A poster is not a seekable media stream. Ask the CDN for the complete
+		// image so a forwarded Range header cannot leave <img> with a partial file.
+		headers.Del("Range")
+		headers.Del("If-Range")
+	}
 }
 
 func isImageExtension(extension string) bool {
