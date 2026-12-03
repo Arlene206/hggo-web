@@ -1,0 +1,111 @@
+name: Build and publish N1 gateway
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'README.md'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: hggo-web-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout gateway
+        uses: actions/checkout@v4
+
+      - name: Checkout Dramora frontend
+        uses: actions/checkout@v4
+        with:
+          repository: Arlene206/Dramora
+          ref: main
+          path: dramora
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.35.1
+          cache: true
+
+      - name: Build Dramora Web for same-origin proxy
+        working-directory: dramora
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test
+          flutter build web --release --base-href=/ --no-wasm-dry-run \
+            --dart-define=HG_WEB_PROXY_ENABLED=true \
+            --output=../web/dist
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+          cache: true
+
+      - name: Test Go gateway
+        run: go test ./...
+
+      - name: Build Linux binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(cat VERSION)"
+          mkdir -p release
+          build_one() {
+            ARCH="$1"
+            GOARM_VALUE="${2:-}"
+            if [ -n "$GOARM_VALUE" ]; then
+              CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" GOARM="$GOARM_VALUE" \
+                go build -trimpath -ldflags="-s -w -X main.version=v$VERSION" \
+                -o "release/hggo-web" .
+            else
+              CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" \
+                go build -trimpath -ldflags="-s -w -X main.version=v$VERSION" \
+                -o "release/hggo-web" .
+            fi
+            mkdir -p "release/package-$ARCH"
+            cp "release/hggo-web" "release/package-$ARCH/hggo-web"
+            cp README.md deploy/hggo-web.service deploy/install.sh "release/package-$ARCH/"
+            tar -C "release/package-$ARCH" -czf "release/hggo-web-linux-$ARCH.tar.gz" .
+            rm -rf "release/package-$ARCH"
+          }
+          build_one arm64
+          build_one amd64
+          build_one arm 7
+          rm -f release/hggo-web
+          sha256sum release/*.tar.gz > release/SHA256SUMS.txt
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: hggo-web-linux-releases
+          path: release/*
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION="$(cat VERSION)"
+          TAG="v$VERSION"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "hggo-web $TAG" --notes-file README.md
+          else
+            gh release create "$TAG" release/* \
+              --title "hggo-web $TAG" \
+              --notes-file README.md
+            exit 0
+          fi
+          gh release upload "$TAG" release/* --clobber

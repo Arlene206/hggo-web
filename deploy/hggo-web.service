@@ -1,0 +1,19 @@
+[Unit]
+Description=hggo-web Dramora home media gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/hggo-web
+ExecStart=/opt/hggo-web/hggo-web --listen 0.0.0.0:8080
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

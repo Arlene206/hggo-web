@@ -1,0 +1,91 @@
+package gateway
+
+import (
+	"context"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+)
+
+func TestAllowedHostRequiresDomainBoundary(t *testing.T) {
+	proxy := New(nil)
+	for _, host := range []string{
+		"huangguoai.com",
+		"api.huangguoai.com",
+		"media.example.cloudfront.net",
+		"pic.qnlycc.cn",
+	} {
+		if !proxy.allowedHost(host) {
+			t.Errorf("expected %q to be allowed", host)
+		}
+	}
+	for _, host := range []string{
+		"nothuangguoai.com",
+		"huangguoai.com.attacker.test",
+		"localhost",
+		"127.0.0.1",
+		"attacker.test",
+	} {
+		if proxy.allowedHost(host) {
+			t.Errorf("did not expect %q to be allowed", host)
+		}
+	}
+}
+
+func TestValidateTargetRejectsUnsafeSchemesAndPorts(t *testing.T) {
+	proxy := New(nil)
+	cases := []string{
+		"file:///etc/passwd",
+		"http://huangguoai.com:8080/api/home",
+		"https://user:pass@huangguoai.com/api/home",
+		"http://127.0.0.1/api/home",
+	}
+	for _, raw := range cases {
+		target, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := proxy.validateTarget(context.Background(), target); err == nil {
+			t.Errorf("expected %q to be rejected", raw)
+		}
+	}
+}
+
+func TestRewritePlaylistRewritesSegmentsAndKeyURI(t *testing.T) {
+	proxy := New(nil)
+	base, _ := url.Parse("https://api.huangguoai.com/hls/season/index.m3u8?token=abc")
+	request := httptest.NewRequest("GET", "http://n1.lan/__proxy", nil)
+	playlist := "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"../keys/1.key?x=1\"\n#EXTINF:4.0,\nsegments/001.ts?sig=two\n"
+
+	result, err := proxy.rewritePlaylist(request, base, []byte(playlist))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(result)
+	for _, expected := range []string{
+		"/__proxy?url=https%3A%2F%2Fapi.huangguoai.com%2Fhls%2Fkeys%2F1.key%3Fx%3D1",
+		"/__proxy?url=https%3A%2F%2Fapi.huangguoai.com%2Fhls%2Fseason%2Fsegments%2F001.ts%3Fsig%3Dtwo",
+	} {
+		if !strings.Contains(text, expected) {
+			t.Errorf("rewritten playlist does not contain %q:\n%s", expected, text)
+		}
+	}
+}
+
+func TestRewritePlaylistRejectsUnapprovedMediaHost(t *testing.T) {
+	proxy := New(nil)
+	base, _ := url.Parse("https://api.huangguoai.com/hls/index.m3u8")
+	request := httptest.NewRequest("GET", "http://n1.lan/__proxy", nil)
+	_, err := proxy.rewritePlaylist(request, base, []byte("#EXTM3U\nhttps://attacker.test/video.ts\n"))
+	if err == nil {
+		t.Fatal("expected an unapproved media host to be rejected")
+	}
+}
+
+func TestNormalizeDomainsDeduplicatesAndSupportsWildcards(t *testing.T) {
+	got := normalizeDomains([]string{"*.Example.COM", ".example.com", "MEDIA.TEST"})
+	if len(got) != 2 || got[0] != "example.com" || got[1] != "media.test" {
+		t.Fatalf("unexpected normalized domains: %#v", got)
+	}
+}

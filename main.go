@@ -1,0 +1,127 @@
+package main
+
+import (
+	"embed"
+	"encoding/json"
+	"flag"
+	"io/fs"
+	"log"
+	"net/http"
+	"os"
+	"path"
+	"strings"
+	"time"
+
+	"github.com/Arlene206/hggo-web/internal/gateway"
+)
+
+// version is set by the release workflow at link time.
+var version = "dev"
+
+//go:embed all:web/dist
+var webAssets embed.FS
+
+func main() {
+	listenDefault := envOr("HGGO_LISTEN", "0.0.0.0:8080")
+	listen := flag.String("listen", listenDefault, "HTTP listen address")
+	flag.Parse()
+
+	static, err := newStaticHandler(webAssets)
+	if err != nil {
+		log.Fatalf("prepare embedded web assets: %v", err)
+	}
+
+	proxy := gateway.NewFromEnvironment()
+	mux := http.NewServeMux()
+	mux.Handle("/__proxy", proxy)
+	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok", "version": version})
+	})
+	mux.Handle("/", static)
+
+	server := &http.Server{
+		Addr:              *listen,
+		Handler:           requestLogger(mux),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       90 * time.Second,
+		MaxHeaderBytes:    1 << 20,
+		// WriteTimeout intentionally remains zero: HLS and MP4 responses are streamed.
+	}
+
+	log.Printf("hggo-web %s listening on %s", version, *listen)
+	log.Printf("proxy uses the host network routing; configure PassWall transparent routing on N1")
+	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		log.Fatalf("HTTP server: %v", err)
+	}
+}
+
+func newStaticHandler(assets fs.FS) (http.Handler, error) {
+	dist, err := fs.Sub(assets, "web/dist")
+	if err != nil {
+		return nil, err
+	}
+	if _, err := fs.Stat(dist, "index.html"); err != nil {
+		return nil, err
+	}
+	files := http.FileServer(http.FS(dist))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+
+		clean := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+		if clean == "." || clean == "" {
+			clean = "index.html"
+		}
+		if fs.ValidPath(clean) {
+			if info, err := fs.Stat(dist, clean); err == nil && !info.IsDir() {
+				if clean == "index.html" {
+					w.Header().Set("Cache-Control", "no-cache")
+				} else {
+					w.Header().Set("Cache-Control", "public, max-age=3600")
+				}
+				files.ServeHTTP(w, r)
+				return
+			}
+		}
+
+		// Flutter web uses client-side routes; return index.html for unknown paths.
+		w.Header().Set("Cache-Control", "no-cache")
+		fallback := r.Clone(r.Context())
+		fallback.URL.Path = "/index.html"
+		files.ServeHTTP(w, fallback)
+	}), nil
+}
+
+func requestLogger(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		started := time.Now()
+		wrapped := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(wrapped, r)
+		// Do not log query strings: proxy URLs can contain temporary CDN signatures.
+		log.Printf("%s %s %d %s", r.Method, r.URL.Path, wrapped.status, time.Since(started).Round(time.Millisecond))
+	})
+}
+
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(status int) {
+	w.status = status
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func envOr(key, fallback string) string {
+	if value := strings.TrimSpace(os.Getenv(key)); value != "" {
+		return value
+	}
+	return fallback
+}
