@@ -79,6 +79,7 @@ The embedded browser client is built from [Arlene206/Dramora](https://github.com
 ## Notes
 
 - The gateway embeds a static React build and has no Node.js runtime dependency. The first version has no database, user-management layer, video cache, or transcoding.
+- Search results support relevance, rating, update-time, and popularity sorting with progressive loading. Personal video tags and collections are stored in browser local storage, so they remain on that browser/device rather than syncing to the server.
 - Playback depends on browser codec support and on the upstream site returning playable streams. Some HEVC streams may not be supported by every desktop browser; H.264/main streams are preferred where available.
 - HLS manifests are rewritten so nested playlists, media segments, and HTTP(S) key/map URIs continue through N1. Unapproved media domains fail closed rather than causing the browser to connect to them directly.
 - Your browser's watch history and preferences remain local to that browser, as in the current Dramora Web client.
