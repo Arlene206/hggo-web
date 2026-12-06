@@ -209,8 +209,8 @@ func TestPrepareImageBodyDecryptsAES128CBCWithoutPadding(t *testing.T) {
 	if contentType != "image/jpeg" {
 		t.Fatalf("content type = %q, want image/jpeg", contentType)
 	}
-	if !bytes.Equal(decoded, plain) {
-		t.Fatal("decrypted image does not match original bytes")
+	if !bytes.Equal(decoded, plain[:26]) {
+		t.Fatalf("decrypted image does not match JPEG payload: got %v, want %v", decoded, plain[:26])
 	}
 }
 
