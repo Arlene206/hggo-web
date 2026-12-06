@@ -32,6 +32,7 @@ func main() {
 	}
 
 	proxy := gateway.NewFromEnvironment()
+	proxy.StartSourceManifestRefresh()
 	mux := http.NewServeMux()
 	mux.Handle("/__proxy", proxy)
 	mux.HandleFunc("/__debug/logs", gatewayDebugLogsHandler)
