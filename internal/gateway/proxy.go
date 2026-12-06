@@ -389,11 +389,45 @@ func prepareImageBody(target *url.URL, body []byte) ([]byte, string, bool, error
 	}
 	plain := make([]byte, len(body))
 	cipher.NewCBCDecrypter(block, []byte(imageCipherIV)).CryptBlocks(plain, body)
+	plain = removePKCS7Padding(plain)
 	contentType := detectImageContentType(plain)
 	if contentType == "" {
 		return nil, "", false, fmt.Errorf("decrypted payload has no recognized image signature")
 	}
+	plain = trimJPEGEndMarker(plain)
 	return plain, contentType, true, nil
+}
+
+// removePKCS7Padding mirrors Dramora's current native and Web cover decoders.
+// Older source responses without valid PKCS#7 padding remain byte-for-byte intact.
+func removePKCS7Padding(data []byte) []byte {
+	if len(data) == 0 {
+		return data
+	}
+	padding := int(data[len(data)-1])
+	if padding < 1 || padding > aes.BlockSize || padding > len(data) {
+		return data
+	}
+	for _, value := range data[len(data)-padding:] {
+		if int(value) != padding {
+			return data
+		}
+	}
+	return data[:len(data)-padding]
+}
+
+// trimJPEGEndMarker removes bytes after the final JPEG EOI marker, matching
+// Dramora's decoder and avoiding padding/trailing garbage in browser images.
+func trimJPEGEndMarker(data []byte) []byte {
+	if len(data) < 4 || data[0] != 0xff || data[1] != 0xd8 {
+		return data
+	}
+	for i := len(data) - 2; i >= 2; i-- {
+		if data[i] == 0xff && data[i+1] == 0xd9 {
+			return data[:i+2]
+		}
+	}
+	return data
 }
 
 func detectImageContentType(data []byte) string {
