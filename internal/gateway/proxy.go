@@ -114,8 +114,12 @@ func NewFromEnvironment() *Proxy {
 		domains = append(domains, strings.Split(raw, ",")...)
 		proxy = New(domains)
 	}
-	go proxy.refreshSourceManifestLoop()
 	return proxy
+}
+
+// StartSourceManifestRefresh starts background refreshes of the trusted source list.
+func (p *Proxy) StartSourceManifestRefresh() {
+	go p.refreshSourceManifestLoop()
 }
 
 // refreshSourceManifestLoop keeps newly published official API sources usable
