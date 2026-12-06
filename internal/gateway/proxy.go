@@ -26,7 +26,7 @@ const maxImageBytes = 20 << 20
 const maxSourceManifestBytes = 64 << 10
 const sourceManifestURL = "https://raw.githubusercontent.com/DearLicy/Dramora/main/assets/data/source_manifest.json"
 
-// Current Huangguo image CDN protocol: AES-128-CBC with no padding.
+// Dramora cover protocol: AES-128-CBC with PKCS#7 padding (legacy unpadded payloads tolerated).
 const imageCipherKey = "f5d965df75336270"
 const imageCipherIV = "97b60394abc2fbe1"
 
