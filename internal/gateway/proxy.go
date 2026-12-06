@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"crypto/aes"
 	"crypto/cipher"
 	"fmt"
@@ -16,11 +17,14 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
 const maxPlaylistBytes = 4 << 20
 const maxImageBytes = 20 << 20
+const maxSourceManifestBytes = 64 << 10
+const sourceManifestURL = "https://raw.githubusercontent.com/DearLicy/Dramora/main/assets/data/source_manifest.json"
 
 // Current Huangguo image CDN protocol: AES-128-CBC with no padding.
 const imageCipherKey = "f5d965df75336270"
@@ -57,6 +61,7 @@ var defaultAllowedDomains = []string{
 }
 
 type Proxy struct {
+	allowedDomainsMu sync.RWMutex
 	allowedDomains []string
 	client         *http.Client
 	resolver       *net.Resolver
@@ -100,13 +105,89 @@ func New(allowedDomains []string) *Proxy {
 
 func NewFromEnvironment() *Proxy {
 	raw := strings.TrimSpace(getenv("HG_PROXY_ALLOWED_DOMAINS"))
+	var proxy *Proxy
 	if raw == "" {
-		return New(nil)
+		proxy = New(nil)
+	} else {
+		// Custom domains extend the built-in Dramora source/CDN allow-list.
+		domains := append([]string(nil), defaultAllowedDomains...)
+		domains = append(domains, strings.Split(raw, ",")...)
+		proxy = New(domains)
 	}
-	// Custom domains extend the built-in Dramora source/CDN allow-list.
-	domains := append([]string(nil), defaultAllowedDomains...)
-	domains = append(domains, strings.Split(raw, ",")...)
-	return New(domains)
+	go proxy.refreshSourceManifestLoop()
+	return proxy
+}
+
+// refreshSourceManifestLoop keeps newly published official API sources usable
+// without rebuilding the gateway. The manifest URL is fixed to the upstream
+// repository; only HTTPS origin hosts are admitted, and dialPublic still
+// rejects private/reserved DNS results.
+func (p *Proxy) refreshSourceManifestLoop() {
+	p.refreshSourceManifest()
+	ticker := time.NewTicker(6 * time.Hour)
+	defer ticker.Stop()
+	for range ticker.C {
+		p.refreshSourceManifest()
+	}
+}
+
+func (p *Proxy) refreshSourceManifest() {
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, sourceManifestURL, nil)
+	if err != nil {
+		log.Printf("source manifest: create request failed: %v", err)
+		return
+	}
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("User-Agent", "hggo-web")
+	client := &http.Client{Timeout: 12 * time.Second}
+	response, err := client.Do(request)
+	if err != nil {
+		log.Printf("source manifest: fetch failed: %v", err)
+		return
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		log.Printf("source manifest: upstream returned HTTP %d", response.StatusCode)
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, maxSourceManifestBytes+1))
+	if err != nil || len(body) > maxSourceManifestBytes {
+		log.Printf("source manifest: response invalid or too large")
+		return
+	}
+	var manifest struct {
+		Version int      `json:"version"`
+		Sources []string `json:"sources"`
+	}
+	if err := json.Unmarshal(body, &manifest); err != nil || manifest.Version <= 0 || len(manifest.Sources) == 0 || len(manifest.Sources) > 64 {
+		log.Printf("source manifest: invalid manifest")
+		return
+	}
+	var discovered []string
+	for _, raw := range manifest.Sources {
+		target, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil || target == nil || target.Scheme != "https" || target.Hostname() == "" ||
+			target.User != nil || target.RawQuery != "" || target.Fragment != "" ||
+			(target.Path != "" && target.Path != "/") || target.Port() != "" && target.Port() != "443" {
+			continue
+		}
+		host := strings.TrimSuffix(strings.ToLower(target.Hostname()), ".")
+		if net.ParseIP(host) != nil || strings.Contains(host, "..") || strings.ContainsAny(host, " /\\\\") {
+			continue
+		}
+		discovered = append(discovered, host)
+	}
+	if len(discovered) == 0 {
+		log.Printf("source manifest: no valid source hosts")
+		return
+	}
+	p.allowedDomainsMu.Lock()
+	p.allowedDomains = normalizeDomains(append(p.allowedDomains, discovered...))
+	count := len(p.allowedDomains)
+	p.allowedDomainsMu.Unlock()
+	log.Printf("source manifest: loaded version=%d sources=%d allowed_domains=%d", manifest.Version, len(discovered), count)
 }
 
 var getenv = os.Getenv
@@ -613,6 +694,8 @@ func (p *Proxy) validateTarget(ctx context.Context, target *url.URL) error {
 }
 
 func (p *Proxy) allowedHost(host string) bool {
+	p.allowedDomainsMu.RLock()
+	defer p.allowedDomainsMu.RUnlock()
 	for _, domain := range p.allowedDomains {
 		if host == domain || strings.HasSuffix(host, "."+domain) {
 			return true
