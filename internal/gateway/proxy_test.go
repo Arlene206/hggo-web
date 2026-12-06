@@ -214,6 +214,37 @@ func TestPrepareImageBodyDecryptsAES128CBCWithoutPadding(t *testing.T) {
 	}
 }
 
+func TestPrepareImageBodyDecryptsDramoraPKCS7Cover(t *testing.T) {
+	target, err := url.Parse("https://pic.qnlycc.cn/upload/poster.jpg?auth_key=example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A minimal JPEG-like payload followed by PKCS#7 padding to one AES block.
+	want := []byte{0xff, 0xd8, 0xff, 0xd9}
+	plain := append([]byte(nil), want...)
+	padding := aes.BlockSize - len(plain)%aes.BlockSize
+	for i := 0; i < padding; i++ {
+		plain = append(plain, byte(padding))
+	}
+	block, err := aes.NewCipher([]byte(imageCipherKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	encrypted := make([]byte, len(plain))
+	cipher.NewCBCEncrypter(block, []byte(imageCipherIV)).CryptBlocks(encrypted, plain)
+
+	decoded, contentType, transformed, err := prepareImageBody(target, encrypted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !transformed || contentType != "image/jpeg" {
+		t.Fatalf("unexpected decode result: transformed=%v type=%q", transformed, contentType)
+	}
+	if !bytes.Equal(decoded, want) {
+		t.Fatalf("decoded bytes = %v, want %v", decoded, want)
+	}
+}
+
 func TestPrepareImageBodyKeepsAlreadyDecodedImage(t *testing.T) {
 	target, _ := url.Parse("https://pic.qnlycc.cn/upload/poster.png")
 	plain := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0}
