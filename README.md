@@ -62,7 +62,7 @@ No HTTP proxy setting is required in this application. The Go process uses the h
 
 ## Upstream allow-list and SSRF protection
 
-The proxy is not an open proxy. It only accepts HTTP(S) targets whose hostname matches the built-in Dramora source/CDN allow-list and rejects private/reserved IP addresses, user-info URLs, fragments, and non-standard ports. Redirects are checked again. If a legitimate source/CDN uses another domain, add its base domain to `HG_PROXY_ALLOWED_DOMAINS` (comma-separated), then restart the service.
+The proxy is not an open proxy. It only accepts HTTP(S) targets whose hostname matches the built-in Dramora source/CDN allow-list and rejects private/reserved IP addresses, user-info URLs, fragments, and non-standard ports. Redirects are checked again. At startup and every six hours, the gateway fetches the official `DearLicy/Dramora` `assets/data/source_manifest.json` over a fixed HTTPS URL and adds only validated HTTPS source hosts (maximum 64 entries); DNS resolution is still checked against public IP addresses when connecting. If a legitimate CDN domain is not represented by the source manifest, add its base domain to `HG_PROXY_ALLOWED_DOMAINS` (comma-separated), then restart the service.
 
 Example:
 
